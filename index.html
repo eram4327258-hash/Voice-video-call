@@ -19,6 +19,7 @@ p{margin:8px 0;color:#aaa}
 #remote{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}
 #local{position:absolute;top:10px;right:10px;width:28%;max-height:30%;border-radius:8px;object-fit:cover}
 .mirror{-webkit-transform:scaleX(-1);transform:scaleX(-1)}
+#err{position:fixed;left:0;right:0;top:0;background:#c62828;font-size:13px;z-index:9}
 #info{position:absolute;top:10px;left:10px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:8px;font-size:14px}
 #bar{position:absolute;left:4px;right:4px;bottom:12px;display:flex}
 #bar button{flex:1;margin:0 4px;padding:16px 2px;font-size:14px}
@@ -38,6 +39,7 @@ p{margin:8px 0;color:#aaa}
   <p id="note">Keep this page open to receive calls.</p>
   <button id="videoBtn" class="green">Video call</button>
   <button id="voiceBtn">Voice call</button>
+  <button id="test" class="small">Test this phone</button>
   <button id="forget" class="small">Change secret phrase</button>
 </div>
 
@@ -59,6 +61,12 @@ p{margin:8px 0;color:#aaa}
   </div>
 </div>
 
+<div id="err"></div>
+<script>
+// Separate and very old-style on purpose: an iPhone has no console, so show errors on screen.
+window.onerror = function(msg, src, line){ document.getElementById('err').textContent = 'Error: ' + msg + ' (line ' + line + ')'; };
+window.addEventListener('unhandledrejection', function(e){ window.onerror(String(e.reason), '', '?'); });
+</script>
 <script>
 'use strict';
 // Optional relay (TURN) for when the phones can't connect directly. See README.
@@ -193,8 +201,7 @@ async function openCall(id){
   });
   if (cid !== id) { stopTracks(s); return false; }
   stream = s;
-  $('local').srcObject = s;
-  $('local').className = facing === 'user' ? 'mirror' : '';
+  showLocal(s);
   var conn = pc = new RTCPeerConnection({iceServers:ICE});
   videoSender = null;
   s.getTracks().forEach(function(t){
@@ -223,9 +230,44 @@ async function openCall(id){
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function(l){ wakeLock = l; }, function(){});
   return true;
 }
+function showLocal(s){
+  var v = $('local');
+  v.srcObject = null; // iOS 12 can keep showing the old camera otherwise
+  v.srcObject = s;
+  v.className = facing === 'user' ? 'mirror' : '';
+  var p = v.play();
+  if (p) p.catch(function(){});
+}
+// iOS stops the camera if you leave Safari or lock the screen; reopen it on return.
+function restoreCamera(){
+  var t = stream && stream.getVideoTracks()[0];
+  if (!videoSender || !t || (t.readyState === 'live' && !t.muted)) return;
+  flip(true);
+}
+async function selfTest(){
+  if (state !== 'idle') return;
+  var out = [];
+  function line(name, ok, why){ out.push((ok ? '✅ ' : '❌ ') + name + (why ? ': ' + why : '')); $('note').innerText = out.join('\n'); }
+  async function check(name, fn){
+    try { await fn(); line(name, true); } catch (e) { line(name, false, e.message || e.name); }
+  }
+  await check('Camera and microphone', async function(){
+    stopTracks(await navigator.mediaDevices.getUserMedia({audio:true, video:videoOptions()}));
+  });
+  await check('Calling support', async function(){
+    var c = new RTCPeerConnection({iceServers:ICE});
+    c.createDataChannel('x'); await c.createOffer(); c.close();
+  });
+  await check('Encryption', async function(){ if (!key) throw new Error('not ready'); });
+  BROKERS.forEach(function(u, i){
+    var ok = sockets[i] && sockets[i].ready;
+    line('Server ' + (i + 1), ok, ok ? '' : 'not reached (one server is enough)');
+  });
+}
 function playRemote(){
   var p = $('remote').play();
-  if (p) p.catch(function(){ $('info').textContent = 'Tap screen to hear'; });
+  // only ask for a tap if the browser really blocked it
+  if (p) p.catch(function(e){ if (e.name === 'NotAllowedError') $('info').textContent = 'Tap screen to hear'; });
 }
 
 async function startCall(video){
@@ -326,14 +368,15 @@ function hangUp(text){
   if (cid) send({t:'bye', cid:cid});
   end(text);
 }
-async function flip(){
+async function flip(keep){
   if (flipping || !stream || !videoSender) return;
   flipping = true;
   var s = stream, sender = videoSender, old = s.getVideoTracks()[0];
   var on = old ? old.enabled : true;
   // iOS 12 and Android need the old camera released first
   if (old) { old.stop(); s.removeTrack(old); }
-  var next = facing === 'user' ? 'environment' : 'user', prev = facing;
+  var prev = facing;
+  var next = keep === true ? prev : prev === 'user' ? 'environment' : 'user';
   async function open(mode){
     facing = mode;
     var v = await navigator.mediaDevices.getUserMedia({video:videoOptions()});
@@ -346,8 +389,7 @@ async function flip(){
     t.enabled = on;
     await sender.replaceTrack(t);
     s.addTrack(t);
-    $('local').srcObject = s;
-    $('local').className = facing === 'user' ? 'mirror' : '';
+    showLocal(s);
   } catch (e) {
     $('info').textContent = 'Could not switch camera';
   } finally { flipping = false; }
@@ -372,6 +414,10 @@ function beep(){
 /* ---------- startup ---------- */
 async function start(pass){
   show('home'); render();
+  if (!navigator.mediaDevices || !window.RTCPeerConnection || !window.crypto.subtle) {
+    $('status').textContent = 'Open this page in Safari or Chrome, using the https:// address';
+    return;
+  }
   await deriveKeys(pass);
   BROKERS.forEach(function(u, i){ connect(i); });
 }
@@ -390,7 +436,8 @@ $('voiceBtn').onclick = function(){ startCall(false); };
 $('answer').onclick = answer;
 $('decline').onclick = function(){ hangUp(); };
 $('hang').onclick = function(){ hangUp(); };
-$('flip').onclick = flip;
+$('flip').onclick = function(){ flip(); };
+$('test').onclick = selfTest;
 $('mute').onclick = function(){ toggle('audio', this, 'Mute', 'Unmute'); };
 $('camOff').onclick = function(){ toggle('video', this, 'Cam off', 'Cam on'); };
 $('remote').onclick = playRemote;
@@ -400,6 +447,7 @@ document.addEventListener('touchend', function(){
   if (audioCtx) audioCtx.resume();
 });
 document.addEventListener('visibilitychange', function(){
+  if (!document.hidden) restoreCamera();
   if (!document.hidden && key) { BROKERS.forEach(function(u, i){ connect(i); }); send({t:'hi'}); }
 });
 window.addEventListener('pagehide', function(){ if (cid) send({t:'bye', cid:cid}); });
