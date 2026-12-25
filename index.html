@@ -2,24 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111827">
 <title>A7Call Lite</title>
 <style>
 *{box-sizing:border-box}body{margin:0;padding:18px;background:#111827;color:#f9fafb;font-family:-apple-system,BlinkMacSystemFont,Arial,sans-serif}
-main{max-width:420px;margin:auto}h1{text-align:center;font-size:27px;margin:12px 0 4px}.sub{text-align:center;color:#9ca3af;font-size:13px;margin:0 0 22px}
+main{max-width:440px;margin:auto;padding-bottom:env(safe-area-inset-bottom)}h1{text-align:center;font-size:27px;margin:12px 0 4px}.sub{text-align:center;color:#9ca3af;font-size:13px;margin:0 0 22px}
 .panel{background:#1f2937;border:1px solid #374151;border-radius:14px;padding:14px;margin-bottom:12px}
 label{display:block;font-size:13px;color:#d1d5db;margin-bottom:7px}
-input{width:100%;height:44px;border:1px solid #4b5563;border-radius:9px;background:#111827;color:white;padding:0 11px;font-size:16px}
-button{height:44px;border:0;border-radius:9px;padding:0 14px;background:#374151;color:white;font-size:14px;font-weight:650}
+input{width:100%;height:46px;border:1px solid #4b5563;border-radius:9px;background:#111827;color:white;padding:0 11px;font-size:16px}
+button{min-height:44px;border:0;border-radius:9px;padding:0 14px;background:#374151;color:white;font-size:14px;font-weight:650;touch-action:manipulation}
 button:disabled{opacity:.4}button.primary{background:#2563eb}button.end{background:#991b1b}
 .row{display:flex;gap:8px;margin-top:9px}.row button{flex:1}
-.myid{font-size:14px;overflow-wrap:anywhere;color:#93c5fd;margin:8px 0 0}
-.status{font-size:12px;color:#9ca3af;line-height:1.4;margin:9px 0 0;overflow-wrap:anywhere}
+.myid{font-size:14px;overflow-wrap:anywhere;color:#93c5fd;margin:8px 0 0;user-select:all}
+.status{font-size:12px;color:#cbd5e1;line-height:1.5;margin:9px 0 0;overflow-wrap:anywhere}
 .video{position:relative;background:#030712;border:1px solid #374151;border-radius:12px;overflow:hidden;height:230px;margin-bottom:10px}
 video{width:100%;height:100%;object-fit:cover;background:#030712}
 #local{position:absolute;right:9px;bottom:9px;width:90px;height:120px;border:2px solid #6b7280;border-radius:8px;transform:scaleX(-1)}
-.caption{position:absolute;top:8px;left:9px;background:#0009;padding:4px 7px;border-radius:5px;font-size:11px}
+.caption{position:absolute;top:8px;left:9px;background:#0009;padding:4px 7px;border-radius:5px;font-size:11px;z-index:1}
 .hidden{display:none}.note{text-align:center;color:#9ca3af;font-size:11px;line-height:1.5;margin:14px 4px}
 </style>
 </head>
@@ -28,11 +28,11 @@ video{width:100%;height:100%;object-fit:cover;background:#030712}
 <h1>A7Call Lite</h1><p class="sub">Private voice and video calls</p>
 <section class="panel">
 <label>Your call ID</label><div class="myid" id="myid">Connecting…</div>
-<p class="status">Share this ID with your other phone.</p><p class="status" id="status">Starting…</p>
+<p class="status">Copy this ID and send it to your other phone.</p><p class="status" id="status" role="status" aria-live="polite">Loading calling service…</p>
 </section>
-<section class="panel">
+<section class="panel" id="dialPanel">
 <label for="peerid">Other phone's call ID</label>
-<input id="peerid" type="text" autocapitalize="off" autocomplete="off" placeholder="Paste their ID here">
+<input id="peerid" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Paste their ID here">
 <div class="row"><button id="voice" class="primary" disabled>Voice call</button><button id="videoCall" class="primary" disabled>Video call</button></div>
 </section>
 <section id="incoming" class="panel hidden">
@@ -44,62 +44,89 @@ video{width:100%;height:100%;object-fit:cover;background:#030712}
 <div class="row"><button id="mute">Mute</button><button id="camera">Camera off</button><button id="switch">Flip</button></div>
 <div class="row"><button id="hangup" class="end" style="width:100%">End call</button></div>
 </section>
-<p class="note">Keep this page open on both phones. Allow camera and microphone access. HTTPS is required. Prototype uses a public signalling service; reliability is not guaranteed.</p>
+<p class="note">Keep this page open and both phones awake during calls. Allow microphone/camera access. HTTPS is required. Calls use a public signalling service and STUN; some networks need a TURN relay, so connection cannot be guaranteed on every network.</p>
 </main>
-<script src="https://unpkg.com/peerjs@1.3.2/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script>
 (function(){
-var peer=null,call=null,incoming=null,stream=null,videoMode=false,muted=false,camOff=false,facing="user";
+"use strict";
+var peer=null,call=null,incoming=null,stream=null,videoMode=false,muted=false,camOff=false,ending=false,callTimer=null;
 function el(id){return document.getElementById(id);}
 function say(s){el("status").textContent=s;}
+function setButtons(on){el("voice").disabled=!on;el("videoCall").disabled=!on;}
+function clearTimer(){if(callTimer){clearTimeout(callTimer);callTimer=null;}}
 function start(){
- if(!window.Peer){say("Calling library did not load. Check internet and reload.");return;}
- peer=new Peer();
- peer.on("open",function(id){el("myid").textContent=id;el("voice").disabled=false;el("videoCall").disabled=false;say("Ready. Share your ID.");});
- peer.on("call",function(c){incoming=c;el("incomingText").textContent=c.metadata&&c.metadata.video?"Incoming video call":"Incoming voice call";el("incoming").className="panel";});
- peer.on("error",function(e){say("Connection error: "+e.type);});
- peer.on("disconnected",function(){say("Signalling disconnected. Reload.");});
+ if(!window.isSecureContext){say("This page needs HTTPS. Open it using your GitHub Pages https:// address.");return;}
+ if(!window.Peer){say("Calling service did not load. Check internet and reload.");return;}
+ try{
+  peer=new Peer(undefined,{debug:1,config:{iceServers:[
+   {urls:"stun:stun.l.google.com:19302"},
+   {urls:"stun:stun.cloudflare.com:3478"}
+  ]}});
+  peer.on("open",function(id){el("myid").textContent=id;setButtons(true);say("Ready. Share your call ID.");});
+  peer.on("call",function(c){
+   if(call||incoming){c.close();return;}
+   incoming=c;el("incomingText").textContent=c.metadata&&c.metadata.video?"Incoming video call":"Incoming voice call";
+   el("incoming").className="panel";say("Incoming call. Tap Answer.");
+   c.on("close",function(){if(incoming===c){incoming=null;el("incoming").className="panel hidden";say("Caller ended the call.");}});
+  });
+  peer.on("error",function(e){say("Calling service: "+(e.type||"connection error")+". "+(e.type==="unavailable-id"?"Reload for a new ID.":"Check internet, then reload if needed."));});
+  peer.on("disconnected",function(){say("Signalling connection lost. Trying to reconnect…");if(peer&&!peer.destroyed)peer.reconnect();});
+  peer.on("close",function(){setButtons(false);say("Calling service closed. Reload this page.");});
+ }catch(e){say("Could not start calling service. Reload and try again.");}
 }
-function media(wantVideo,done){
- if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){say("This browser cannot access camera/microphone.");return;}
- navigator.mediaDevices.getUserMedia({audio:true,video:wantVideo?{facingMode:facing,width:{ideal:480},height:{ideal:360}}:false})
- .then(function(s){stream=s;el("local").srcObject=s;done(s);})
- .catch(function(){say("Allow camera and microphone, then try again.");});
+function getMedia(wantVideo){
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return Promise.reject(new Error("This browser does not support camera/microphone access. Use Safari on the iPhone and Chrome on Android over HTTPS."));
+ return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:wantVideo?{facingMode:{ideal:"user"},width:{ideal:640},height:{ideal:480}}:false});
 }
+function showLocal(s){stream=s;el("local").srcObject=s;var p=el("local").play();if(p&&p.catch)p.catch(function(){});}
 function attach(c){
- call=c;el("callPanel").className="";
- c.on("stream",function(s){el("remote").srcObject=s;var p=el("remote").play();if(p&&p.catch)p.catch(function(){});say("Call connected.");});
- c.on("close",finish);c.on("error",function(){say("Call failed.");finish();});
+ call=c;ending=false;el("callPanel").className="";el("incoming").className="panel hidden";
+ say("Calling… waiting for the other phone.");
+ clearTimer();callTimer=setTimeout(function(){if(call===c&&c.open!==false){say("Still connecting. If it does not connect, check both IDs and networks.");}},20000);
+ c.on("stream",function(s){clearTimer();el("remote").srcObject=s;var p=el("remote").play();if(p&&p.catch)p.catch(function(){say("Call connected. Tap the video if remote audio does not start.");});say("Call connected.");});
+ c.on("close",function(){if(call===c)finish(false,"Call ended.");});
+ c.on("error",function(){if(call===c)finish(false,"Call error. Try again.");});
 }
 function dial(wantVideo){
- var id=el("peerid").value.replace(/^\s+|\s+$/g,"");if(!id){say("Enter the other phone's ID.");return;}
- videoMode=wantVideo;
- media(wantVideo,function(s){var c=peer.call(id,s,{metadata:{video:wantVideo}});if(c)attach(c);else say("Could not start call.");});
+ if(!peer||peer.destroyed){say("Calling service is not ready. Reload.");return;}
+ var id=el("peerid").value.trim();if(!id){say("Enter the other phone's call ID.");return;}
+ if(id===el("myid").textContent){say("Enter the other phone's ID, not your own.");return;}
+ setButtons(false);videoMode=wantVideo;say("Requesting microphone"+(wantVideo?" and camera":"")+" permission…");
+ getMedia(wantVideo).then(function(s){
+  showLocal(s);
+  try{var c=peer.call(id,s,{metadata:{video:wantVideo}});if(!c)throw new Error("Could not start call.");attach(c);}
+  catch(e){s.getTracks().forEach(function(t){t.stop();});stream=null;setButtons(true);say("Could not call that ID. Check it and try again.");}
+ }).catch(function(e){setButtons(true);say(e&&e.name==="NotAllowedError"?"Permission denied. Allow microphone"+(wantVideo?" and camera":"")+" in browser settings, then try again.":(e.message||"Could not access microphone/camera."));});
 }
 function answer(){
- if(!incoming)return;videoMode=!!(incoming.metadata&&incoming.metadata.video);
- media(videoMode,function(s){var c=incoming;incoming=null;el("incoming").className="panel hidden";c.answer(s);attach(c);});
+ if(!incoming)return;var c=incoming;videoMode=!!(c.metadata&&c.metadata.video);el("answer").disabled=true;
+ say("Requesting microphone"+(videoMode?" and camera":"")+" permission…");
+ getMedia(videoMode).then(function(s){if(incoming!==c){s.getTracks().forEach(function(t){t.stop();});return;}showLocal(s);incoming=null;c.answer(s);attach(c);})
+ .catch(function(e){el("answer").disabled=false;say(e&&e.name==="NotAllowedError"?"Permission denied. Allow microphone/camera, then tap Answer again.":(e.message||"Could not access microphone/camera."));});
 }
-function finish(){
- if(call){try{call.close();}catch(e){}call=null;}
+function finish(closeCall,message){
+ clearTimer();var c=call;call=null;
+ if(closeCall&&c){try{c.close();}catch(e){}}
  if(stream){stream.getTracks().forEach(function(t){t.stop();});stream=null;}
  el("local").srcObject=null;el("remote").srcObject=null;el("callPanel").className="hidden";el("incoming").className="panel hidden";
- muted=false;camOff=false;el("mute").textContent="Mute";el("camera").textContent="Camera off";say("Call ended.");
+ muted=false;camOff=false;el("mute").textContent="Mute";el("camera").textContent="Camera off";el("answer").disabled=false;
+ setButtons(!!(peer&&peer.open));say(message||"Call ended.");
 }
 el("voice").onclick=function(){dial(false);};el("videoCall").onclick=function(){dial(true);};
-el("answer").onclick=answer;el("decline").onclick=function(){if(incoming){incoming.close();incoming=null;}el("incoming").className="panel hidden";say("Declined.");};
-el("hangup").onclick=finish;
+el("answer").onclick=answer;
+el("decline").onclick=function(){if(incoming){var c=incoming;incoming=null;try{c.close();}catch(e){}}el("incoming").className="panel hidden";say("Call declined.");};
+el("hangup").onclick=function(){finish(true,"Call ended.");};
 el("mute").onclick=function(){if(!stream)return;muted=!muted;stream.getAudioTracks().forEach(function(t){t.enabled=!muted;});el("mute").textContent=muted?"Unmute":"Mute";};
-el("camera").onclick=function(){if(!stream)return;camOff=!camOff;stream.getVideoTracks().forEach(function(t){t.enabled=!camOff;});el("camera").textContent=camOff?"Camera on":"Camera off";};
-el("switch").onclick=function(){
- if(!stream||!videoMode)return;facing=facing==="user"?"environment":"user";
- var old=stream;
- media(true,function(s){var track=s.getVideoTracks()[0],pc=call&&call.peerConnection;
- if(pc&&pc.getSenders){var senders=pc.getSenders();for(var i=0;i<senders.length;i++){if(senders[i].track&&senders[i].track.kind==="video"){senders[i].replaceTrack(track);break;}}}
- old.getTracks().forEach(function(t){t.stop();});
- });
+el("camera").onclick=function(){if(!stream||!stream.getVideoTracks().length)return;camOff=!camOff;stream.getVideoTracks().forEach(function(t){t.enabled=!camOff;});el("camera").textContent=camOff?"Camera on":"Camera off";};
+el("switch").onclick=async function(){
+ if(!stream||!videoMode||!stream.getVideoTracks().length)return;
+ var track=stream.getVideoTracks()[0],next=track.getSettings().facingMode==="environment"?"user":"environment";
+ try{await track.applyConstraints({facingMode:{ideal:next}});say("Camera switched.");}
+ catch(e){say("This browser could not switch cameras. Your current camera is still active.");}
 };
-window.addEventListener("beforeunload",function(){finish();if(peer)peer.destroy();});
+document.addEventListener("visibilitychange",function(){if(document.hidden&&call)say("Keep this page open and visible for the most reliable call.");});
+window.addEventListener("beforeunload",function(){clearTimer();if(call)try{call.close();}catch(e){}if(stream)stream.getTracks().forEach(function(t){t.stop();});if(peer)peer.destroy();});
 start();
 })();
 </script>
